@@ -24,11 +24,12 @@ def hash_password(plain: str) -> str:
     return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verify_password(plain: str, hashed: str) -> bool:
-    """校验密码；哈希格式非法或密码超长时返回 False 而不抛异常。"""
+def verify_password(plain: str, hashed: str | None) -> bool:
+    """校验密码；哈希为空、格式非法或密码超长时返回 False 而不抛异常。"""
     try:
-        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
-    except (ValueError, TypeError):
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))  # type: ignore[union-attr]
+    except (AttributeError, TypeError, ValueError):
+        # hashed 为 None（库里脏数据）时 .encode 抛 AttributeError，同样按校验失败处理
         return False
 
 

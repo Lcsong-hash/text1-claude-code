@@ -1,5 +1,7 @@
 """鉴权接口集成测试：注册、登录、登出与当前用户。"""
 
+from app.security import verify_password
+
 
 async def _register(client, username: str = "alice", password: str = "secret123"):
     """通过 HTTP 接口注册一个用户，返回响应对象。"""
@@ -30,11 +32,28 @@ async def test_register_duplicate_username_400(client):
 
 
 async def test_register_password_over_72_bytes_400(client):
-    """超过 bcrypt 72 字节上限的密码在注册时被直接拒绝（Review Focus 3）。"""
+    """73 字节的纯 ASCII 密码在注册时被直接拒绝（Review Focus 3）。"""
     resp = await _register(client, password="a" * 73)
 
     assert resp.status_code == 400
     assert "72" in resp.json()["detail"]
+
+
+async def test_register_password_over_72_bytes_multibyte_400(client):
+    """25 个汉字仅 25 字符但占 75 字节，必须按字节拒绝，否则会证明检查看的是字符数。"""
+    password = "密" * 25
+    assert len(password) == 25
+    assert len(password.encode("utf-8")) == 75
+
+    resp = await _register(client, password=password)
+
+    assert resp.status_code == 400
+    assert "72" in resp.json()["detail"]
+
+
+def test_verify_password_none_hash_returns_false():
+    """库中 password_hash 为 NULL 时按校验失败处理，而不是抛出 500。"""
+    assert verify_password("secret123", None) is False
 
 
 async def test_register_password_too_short_422(client):
@@ -67,12 +86,24 @@ async def test_login_unknown_user_same_message(client):
     )
 
     assert wrong_password.status_code == 401
+    assert wrong_password_existing.status_code == 401
     assert wrong_password.json()["detail"] == "用户名或密码错误"
     assert wrong_password.json()["detail"] == wrong_password_existing.json()["detail"]
 
 
 async def test_me_without_cookie_401(client):
     """未携带会话 Cookie 访问 /me 返回 401“未登录”。"""
+    resp = await client.get("/api/auth/me")
+
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "未登录"
+
+
+async def test_me_with_tampered_cookie_401(client):
+    """伪造或损坏的 session 令牌按未登录处理。"""
+    await _register(client)
+    client.cookies.set("session", "abc")
+
     resp = await client.get("/api/auth/me")
 
     assert resp.status_code == 401
