@@ -1,51 +1,213 @@
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 
+import Composer from '../components/Composer'
+import MessageList from '../components/MessageList'
+import type { ModelId } from '../lib/models'
 import { useAuthStore } from '../store/authStore'
+import { useChatStore } from '../store/chatStore'
+import { useConversationStore } from '../store/conversationStore'
+
+/** 会话默认标题，与后端一致。 */
+const DEFAULT_TITLE = '新对话'
+
+/** 从 `?c=` 里解析会话 id；非法值按“未选中”处理。 */
+function parseConversationId(raw: string | null): number | null {
+  if (!raw) {
+    return null
+  }
+  const id = Number(raw)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
 
 /**
- * 聊天主页占位。
- * 真正的会话栏、消息流与输入框由后续任务实现，这里只保留登录后的落点与登出入口。
+ * 聊天主页：左侧会话栏 + 中间消息流 + 底部输入区。
+ * 选中的会话写在 `?c=<id>` 里，刷新后可以恢复。
+ * 完整的会话管理（重命名/删除）由 Task 9 的 Sidebar 接管，这里只做新建/选择。
  */
 export default function Chat() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
+
+  const conversations = useConversationStore((state) => state.items)
+  const conversationsLoading = useConversationStore((state) => state.loading)
+  const loadConversations = useConversationStore((state) => state.load)
+  const createConversation = useConversationStore((state) => state.create)
+  const ensureKnown = useConversationStore((state) => state.ensureKnown)
+
+  const messages = useChatStore((state) => state.messages)
+  const live = useChatStore((state) => state.live)
+  const streaming = useChatStore((state) => state.streaming)
+  const messagesLoading = useChatStore((state) => state.loading)
+  const chatError = useChatStore((state) => state.error)
+  const activeId = useChatStore((state) => state.conversationId)
+  const openConversation = useChatStore((state) => state.openConversation)
+  const send = useChatStore((state) => state.send)
+  const stop = useChatStore((state) => state.stop)
+
+  const [sending, setSending] = useState(false)
+  const queryId = parseConversationId(searchParams.get('c'))
+
+  // 首屏拉会话列表；列表接口尚未实现时静默失败，不影响本次新建的会话
+  useEffect(() => {
+    void loadConversations()
+  }, [loadConversations])
+
+  // URL 是选中状态的唯一来源：`?c=` 变化就切会话
+  useEffect(() => {
+    if (queryId === null) {
+      return
+    }
+    if (queryId !== activeId) {
+      // 刷新前创建的会话可能不在列表里：先补一条占位，避免会话栏空白
+      if (!conversations.some((item) => item.id === queryId)) {
+        ensureKnown(queryId, DEFAULT_TITLE)
+      }
+      void openConversation(queryId)
+    }
+  }, [queryId, activeId, openConversation, conversations, ensureKnown])
+
+  const activeConversation = conversations.find((item) => item.id === (queryId ?? activeId))
 
   async function handleLogout() {
     await logout()
     navigate('/login', { replace: true })
   }
 
+  /** 选中会话：写 URL，由上面的 effect 负责加载消息。 */
+  function selectConversation(id: number) {
+    setSearchParams({ c: String(id) }, { replace: false })
+  }
+
+  async function handleCreate() {
+    try {
+      const conversation = await createConversation()
+      selectConversation(conversation.id)
+    } catch {
+      // 新建失败时保持当前界面；用户可以直接在空会话里发送（会自动新建）
+    }
+  }
+
+  /** 发送：还没有会话时先建一个，保证消息有落点。返回 false 时输入框保留原文。 */
+  async function handleSend(input: {
+    content: string
+    model: ModelId
+    thinking: boolean
+    webSearch: boolean
+  }): Promise<boolean> {
+    if (sending || streaming) {
+      return false
+    }
+    setSending(true)
+    try {
+      let conversationId = activeId
+      if (conversationId === null) {
+        const conversation = await createConversation()
+        conversationId = conversation.id
+        selectConversation(conversation.id)
+        await openConversation(conversation.id)
+      }
+      await send(input)
+      // HTTP 错误（409/422/网络）由 chatStore 记进 error；发送被接受时没有顶层错误
+      return useChatStore.getState().error === null
+    } catch (error) {
+      // create 失败等异常：提示一句，不把用户输入吞掉
+      console.error('发送消息失败', error)
+      return false
+    } finally {
+      setSending(false)
+    }
+  }
+
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex items-center justify-between border-b border-zinc-200 bg-white/70 px-6 py-3 backdrop-blur">
-        <div className="flex items-center gap-2.5">
+    <div className="flex h-dvh overflow-hidden bg-zinc-50">
+      {/* 左侧会话栏：固定 260px */}
+      <aside className="flex w-[260px] shrink-0 flex-col border-r border-zinc-200 bg-white/70">
+        <div className="flex items-center gap-2.5 px-4 py-4">
           <span className="flex size-8 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-white">
             深
           </span>
           <span className="text-sm font-medium text-zinc-800">DeepSeek 对话</span>
         </div>
 
-        <div className="flex items-center gap-3 text-sm text-zinc-500">
-          <span>{user?.username}</span>
+        <div className="px-3">
           <button
-            className="rounded-md px-3 py-1.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900"
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-sm text-zinc-600 transition hover:border-accent/50 hover:text-accent"
+            type="button"
+            onClick={handleCreate}
+          >
+            <span aria-hidden="true">＋</span> 新建对话
+          </button>
+        </div>
+
+        <nav className="mt-3 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+          {conversationsLoading && conversations.length === 0 && (
+            <p className="px-2 py-3 text-xs text-zinc-400">正在加载会话…</p>
+          )}
+
+          {!conversationsLoading && conversations.length === 0 && (
+            <p className="px-2 py-3 text-xs text-zinc-400">还没有会话，点上方新建一个。</p>
+          )}
+
+          {conversations.map((conversation) => {
+            const active = conversation.id === (queryId ?? activeId)
+            return (
+              <button
+                key={conversation.id}
+                className={`w-full truncate rounded-lg px-3 py-2 text-left text-sm transition ${
+                  active
+                    ? 'bg-accent-soft font-medium text-accent'
+                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+                }`}
+                type="button"
+                title={conversation.title}
+                onClick={() => selectConversation(conversation.id)}
+              >
+                {conversation.title || DEFAULT_TITLE}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="flex items-center justify-between border-t border-zinc-200 px-4 py-3 text-sm">
+          <span className="truncate text-zinc-500">{user?.username}</span>
+          <button
+            className="rounded-md px-2 py-1 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900"
             type="button"
             onClick={handleLogout}
           >
-            退出登录
+            退出
           </button>
         </div>
-      </header>
+      </aside>
 
-      <main className="flex flex-1 items-center justify-center px-6">
-        <div className="text-center">
-          <h1 className="text-lg font-medium text-zinc-800">
-            你好，{user?.username}
+      {/* 右侧对话区 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-200 bg-white/70 px-6 backdrop-blur">
+          <h1 className="truncate text-sm font-medium text-zinc-800">
+            {activeConversation?.title || DEFAULT_TITLE}
           </h1>
-          <p className="mt-2 text-sm text-zinc-400">聊天界面正在建设中，敬请期待。</p>
-        </div>
-      </main>
+          {streaming && (
+            <span className="flex items-center gap-1.5 text-xs text-zinc-400">
+              <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+              正在生成…
+            </span>
+          )}
+        </header>
+
+        {chatError && (
+          <div className="shrink-0 border-b border-red-100 bg-red-50 px-6 py-2 text-sm text-red-600">
+            {chatError}
+          </div>
+        )}
+
+        <MessageList messages={messages} live={live} loading={messagesLoading} />
+
+        {/* 只有真的在生成时才显示“停止”；建会话的短暂等待仍显示“发送” */}
+        <Composer onSend={handleSend} onStop={stop} streaming={streaming} />
+      </div>
     </div>
   )
 }
