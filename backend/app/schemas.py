@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # 模型白名单：非法值由 pydantic 拦截，返回 422
 ChatModel = Literal["deepseek-flash", "deepseek-v4-pro"]
@@ -56,13 +56,30 @@ class ConversationOut(BaseModel):
 
 
 class SourceOut(BaseModel):
-    """来源卡片：只暴露 spec §6 约定的字段，不透传上游原始结构。"""
+    """来源卡片：只暴露 spec §6 约定的五个字段，不透传上游原始结构。
 
-    url: str
+    字段全部可选并做宽松转换：上游来源行可能缺 `url`、`published_at` 也可能是
+    整数时间戳。历史接口是演示关键路径，一行脏来源不能让整个会话 500，
+    因此这里只做裁剪与兜底，不拒绝数据。
+    """
+
+    url: str | None = None
     title: str | None = None
     snippet: str | None = None
     site_name: str | None = None
     published_at: str | None = None
+
+    @field_validator("published_at", mode="before")
+    @classmethod
+    def coerce_published_at(cls, value: object) -> str | None:
+        """把整数/其它标量时间统一转成字符串；None 与非标量按缺失处理。"""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, int | float):
+            return str(value)
+        return None
 
 
 class MessageOut(BaseModel):

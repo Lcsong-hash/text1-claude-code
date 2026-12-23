@@ -162,6 +162,7 @@ def test_build_history_is_pure_and_shapes_messages():
         make_message("assistant", "第一答", "思考一"),
         make_message("user", "第二问"),
     ]
+
     def snapshot() -> list[dict]:
         """记录三条消息的关键字段，用于比对 build_history 是否改动了入参。"""
         return [
@@ -250,9 +251,7 @@ async def test_sse_emits_meta_then_content(client, monkeypatch):
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
@@ -289,9 +288,7 @@ async def test_assistant_message_persisted_with_reasoning(client, session, monke
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
     assert resp.status_code == 200
 
     messages = await load_messages(session, conversation_id)
@@ -309,9 +306,7 @@ async def test_assistant_message_persisted_with_reasoning(client, session, monke
     assert assistant.sources[0]["url"] == "https://example.com/news"
 
 
-async def test_history_includes_reasoning_when_web_search_enabled(
-    client, session, monkeypatch
-):
+async def test_history_includes_reasoning_when_web_search_enabled(client, session, monkeypatch):
     """联网开启时历史 assistant 必须带 reasoning_content（spec §3.8 的 400 陷阱）。"""
     calls = install_fake_upstream(monkeypatch)
     await register(client, "alice")
@@ -343,9 +338,7 @@ async def test_history_includes_reasoning_when_web_search_enabled(
     assert history[-1] == {"role": "user", "content": "你好"}
 
 
-async def test_history_includes_empty_reasoning_when_stored_as_null(
-    client, session, monkeypatch
-):
+async def test_history_includes_empty_reasoning_when_stored_as_null(client, session, monkeypatch):
     """库里的 reasoning_content 为 NULL 时，联网开启仍要回传空字符串而不是省略该键。"""
     calls = install_fake_upstream(monkeypatch)
     await register(client, "alice")
@@ -372,9 +365,7 @@ async def test_history_includes_empty_reasoning_when_stored_as_null(
     assert assistant_items[0]["reasoning_content"] == ""
 
 
-async def test_history_omits_reasoning_when_web_search_disabled(
-    client, session, monkeypatch
-):
+async def test_history_omits_reasoning_when_web_search_disabled(client, session, monkeypatch):
     """联网关闭时历史里不得出现 reasoning_content 键。"""
     calls = install_fake_upstream(monkeypatch)
     await register(client, "alice")
@@ -454,9 +445,7 @@ async def test_concurrent_send_returns_409(client, session, monkeypatch):
 
     # 加超时：锁失效时第二个请求会挂在生成中，应表现为测试失败而不是无限等待
     second = await asyncio.wait_for(
-        client.post(
-            f"/api/conversations/{conversation_id}/messages", json=chat_body("第二条")
-        ),
+        client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body("第二条")),
         timeout=5,
     )
 
@@ -497,9 +486,7 @@ async def test_ping_frames_are_emitted_while_waiting(client, monkeypatch):
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     names = [name for name, _ in parse_frames(resp.text)]
@@ -515,9 +502,7 @@ async def test_other_users_conversation_404(client, monkeypatch):
     conversation_id = await create_conversation(client)
     await register(client, "bob")
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 404
     assert resp.json()["detail"] == "会话不存在"
@@ -553,9 +538,7 @@ async def test_truncated_stream_persists_aborted(client, session, monkeypatch):
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     frames = parse_frames(resp.text)
@@ -588,9 +571,7 @@ async def test_upstream_error_midstream_still_emits_error(client, session, monke
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     frames = parse_frames(resp.text)
@@ -604,15 +585,40 @@ async def test_upstream_error_midstream_still_emits_error(client, session, monke
     assert assistant.finish_reason == "aborted"
 
 
+async def test_error_cannot_follow_done(client, session, monkeypatch):
+    """已发出 done 之后再抛异常，不得再补 error：一条流只有一帧 terminal event。"""
+    chunks = load_chunks()
+
+    async def fake_stream(messages, *, model, thinking, web_search):
+        for chunk in chunks:
+            yield chunk
+        # 末帧（含 finish_reason）已经产出，上游随后继续出错
+        raise UpstreamError(500, "late failure")
+
+    monkeypatch.setattr(chat_module, "stream_chat", fake_stream)
+    await register(client, "alice")
+    conversation_id = await create_conversation(client)
+
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
+
+    assert resp.status_code == 200
+    names = [name for name, _ in parse_frames(resp.text)]
+    terminal = [name for name in names if name in ("done", "error")]
+    assert terminal == ["done"]
+    assert names.count("done") == 1
+
+    assistant = (await load_messages(session, conversation_id))[1]
+    assert assistant.finish_reason == "stop"
+    assert assistant.content == "Hello"
+
+
 async def test_truncated_stream_without_output_emits_error(client, session, monkeypatch):
     """上游一帧有效内容都没给就断开：下发 error 事件，assistant 行标 aborted。"""
     install_fake_upstream(monkeypatch, [])
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     frames = parse_frames(resp.text)
@@ -630,9 +636,7 @@ async def test_upstream_error_without_output_emits_error_event(client, session, 
     await register(client, "alice")
     conversation_id = await create_conversation(client)
 
-    resp = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    resp = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
 
     assert resp.status_code == 200
     frames = parse_frames(resp.text)
@@ -672,9 +676,7 @@ async def test_client_abort_midstream_persists_partial_and_releases_lock(
     assert assistant.finish_reason == "aborted"
     assert chat_module._conversation_locks == {}
     # 锁释放后可以重新发送
-    again = await client.post(
-        f"/api/conversations/{conversation_id}/messages", json=chat_body()
-    )
+    again = await client.post(f"/api/conversations/{conversation_id}/messages", json=chat_body())
     assert again.status_code == 200
 
 
@@ -766,3 +768,66 @@ async def test_messages_endpoint_returns_history_with_reasoning(client, session,
     }
     assert rows[1]["usage"]["total_tokens"] == 165
     assert rows[1]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # 上游偶尔给出没有 url 的来源行：不能因此拒绝整条历史
+        (
+            {"title": "没有链接的来源"},
+            {
+                "url": None,
+                "title": "没有链接的来源",
+                "snippet": None,
+                "site_name": None,
+                "published_at": None,
+            },
+        ),
+        # published_at 可能是整数时间戳：转成字符串而不是 500
+        (
+            {"url": "https://example.com/a", "title": "整数时间戳", "published_at": 1766400000},
+            {
+                "url": "https://example.com/a",
+                "title": "整数时间戳",
+                "snippet": None,
+                "site_name": None,
+                "published_at": "1766400000",
+            },
+        ),
+        # 上游多带的键必须被裁掉，不透传给前端
+        (
+            {"url": "https://example.com/b", "type": "url", "site_icon": "https://x/i.png"},
+            {
+                "url": "https://example.com/b",
+                "title": None,
+                "snippet": None,
+                "site_name": None,
+                "published_at": None,
+            },
+        ),
+    ],
+)
+async def test_history_tolerates_malformed_sources(client, session, source, expected):
+    """库里存了脏来源行时，历史接口仍返回 200，并把来源裁剪成契约五字段。"""
+    await register(client, "alice")
+    conversation_id = await create_conversation(client)
+    session.add(
+        Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content="带脏来源的回答",
+            reasoning_content=None,
+            sources=[source],
+            model="deepseek-flash",
+            thinking=False,
+            web_search=True,
+        )
+    )
+    await session.commit()
+
+    resp = await client.get(f"/api/conversations/{conversation_id}/messages")
+
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()
+    assert rows[-1]["sources"] == [expected]

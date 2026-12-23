@@ -37,8 +37,6 @@ async def list_messages(
 ) -> list[Message]:
     """按时间升序返回会话内的全部消息，assistant 行含思考内容、来源与用量。"""
     result = await db.scalars(
-        select(Message)
-        .where(Message.conversation_id == conversation.id)
-        .order_by(Message.id)
+        select(Message).where(Message.conversation_id == conversation.id).order_by(Message.id)
     )
     return list(result)

@@ -83,7 +83,11 @@ def build_history(messages: list[Message], *, include_reasoning: bool) -> list[d
             # 只有「正文、思考、工具调用」全空的占位行才可以丢弃：那是上一轮
             # 一开始就失败的回合，没有任何可回放的内容。带 server_tool_calls
             # 的空正文行是真实上下文（例如只做了搜索），必须保留。
-            if not message.content and not message.reasoning_content and not message.server_tool_calls:
+            if (
+                not message.content
+                and not message.reasoning_content
+                and not message.server_tool_calls
+            ):
                 continue
             item: dict = {"role": "assistant", "content": message.content}
             if include_reasoning:
@@ -209,9 +213,7 @@ async def send_message(
         db.add(user_message)
 
         rows = await db.scalars(
-            select(Message)
-            .where(Message.conversation_id == conversation.id)
-            .order_by(Message.id)
+            select(Message).where(Message.conversation_id == conversation.id).order_by(Message.id)
         )
         history = build_history(list(rows), include_reasoning=payload.web_search)
 
@@ -262,9 +264,7 @@ async def send_message(
         try:
             # 客户端中途断开时生成器会被取消，落库需要挡住取消才能写完
             with anyio.CancelScope(shield=True):
-                await _persist_assistant(
-                    db, assistant, conversation, state, finish_reason, title
-                )
+                await _persist_assistant(db, assistant, conversation, state, finish_reason, title)
         except Exception:  # noqa: BLE001 —— 落库失败不能再抛，否则锁没释放、请求悬空
             with contextlib.suppress(Exception):
                 await db.rollback()
