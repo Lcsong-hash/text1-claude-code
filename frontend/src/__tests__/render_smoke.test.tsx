@@ -79,6 +79,58 @@ describe('对话页渲染冒烟', () => {
     expect(screen.getByText('来源 1 条')).toBeTruthy()
   })
 
+  it('test_opening_unknown_conversation_leaves_no_phantom_entry', async () => {
+    // `?c=999` 是别人的或不存在的会话：历史接口 404。
+    // 列表接口此时也未实现（Task 9 才补），因此没有任何后续刷新能替我们
+    // 掩盖幽灵条目——这正是用户刷新一个坏链接时看到的真实状态。
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ detail: '会话不存在' }, 404)),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/?c=999']}>
+        <Chat />
+      </MemoryRouter>,
+    )
+
+    // 明确的错误提示
+    expect(await screen.findByText('会话不存在')).toBeTruthy()
+    // 会话栏没有为 999 补出来的幽灵项
+    expect(screen.queryByRole('button', { name: '新对话' })).toBeNull()
+    // 顶栏也不该声称当前在某个会话里
+    expect(screen.queryByRole('heading', { name: '新对话' })).toBeNull()
+    expect(screen.getByRole('heading', { name: '未选择会话' })).toBeTruthy()
+  })
+
+  it('test_opening_unknown_conversation_that_loads_adds_it_to_rail', async () => {
+    // 刷新前刚建好的会话可能还不在列表里：加载成功后要补进会话栏
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path === '/api/conversations') {
+          return json([])
+        }
+        if (path.endsWith('/messages')) {
+          return json([
+            { id: 1, role: 'user', content: '历史提问', model: 'deepseek-flash', thinking: false, web_search: false },
+          ])
+        }
+        return json({ detail: '未找到' }, 404)
+      }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/?c=7']}>
+        <Chat />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('历史提问')).toBeTruthy()
+    // 补进会话栏的是占位标题，并且顶栏当前就在这个会话上
+    expect(screen.getAllByText('新对话').length).toBeGreaterThan(0)
+  })
+
   it('test_chat_page_loads_conversations_and_restores_active_from_url', async () => {
     vi.stubGlobal(
       'fetch',

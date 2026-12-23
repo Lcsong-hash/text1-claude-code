@@ -33,4 +33,19 @@ describe('Markdown 边界', () => {
     )
     expect(container.querySelector('table')).toBeTruthy()
   })
+
+  it('链接与表格不把 hast node 泄到 DOM', () => {
+    const { container } = render(
+      <MarkdownView>{'[链接](https://example.com)\n\n| a | b |\n| --- | --- |\n| 1 | 2 |'}</MarkdownView>,
+    )
+    const link = container.querySelector('a')
+    const table = container.querySelector('table')
+    // react-markdown 的 node prop 是内部 hast，展开到 DOM 会变成 node="[object Object]"
+    expect(link?.hasAttribute('node')).toBe(false)
+    expect(table?.hasAttribute('node')).toBe(false)
+    expect(container.innerHTML).not.toContain('[object Object]')
+    // 链接的安全属性仍然生效
+    expect(link?.getAttribute('target')).toBe('_blank')
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
 })

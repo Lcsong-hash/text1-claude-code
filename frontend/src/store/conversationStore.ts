@@ -7,6 +7,8 @@ export interface Conversation {
   id: number
   title: string
   updated_at?: string | null
+  /** 仅为占位插入（来自 `?c=`，尚未经列表接口确认）；加载失败时可安全撤掉。 */
+  provisional?: boolean
 }
 
 interface ConversationState {
@@ -22,6 +24,8 @@ interface ConversationState {
   applyTitle: (id: number, title: string | null) => void
   /** 刷新后只带了 `?c=<id>`：把未知会话补进列表，避免会话栏空白。 */
   ensureKnown: (id: number, title: string) => void
+  /** 撤掉占位条目：加载失败（会话不存在 / 不属于当前用户）时用。 */
+  removeProvisional: (id: number) => void
 }
 
 export const useConversationStore = create<ConversationState>()((set, get) => ({
@@ -64,6 +68,13 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
     if (get().items.some((item) => item.id === id)) {
       return
     }
-    set((state) => ({ items: [{ id, title }, ...state.items] }))
+    set((state) => ({ items: [{ id, title, provisional: true }, ...state.items] }))
+  },
+
+  removeProvisional(id) {
+    // 只删占位项：列表接口确认过的会话不该因一次加载失败从会话栏消失
+    set((state) => ({
+      items: state.items.filter((item) => !(item.id === id && item.provisional)),
+    }))
   },
 }))

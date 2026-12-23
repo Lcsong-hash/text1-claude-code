@@ -93,6 +93,8 @@ describe('chatStore 流式合帧', () => {
     expect(state.messages[0]).toMatchObject({ id: 11, role: 'user', content: '你好' })
     expect(state.messages[1]).toMatchObject({
       role: 'assistant',
+      // 收尾的助手消息带上 meta 里的真实 id（Task 8/9 会按它做键）
+      id: 12,
       content: '# 标题',
       reasoning: '想一想',
       finishReason: 'stop',
@@ -101,6 +103,26 @@ describe('chatStore 流式合帧', () => {
     })
     // 来源字段全部可选，只有标题的条目也要保留
     expect(state.messages[1].sources).toEqual([{ title: '来源甲' }])
+  })
+
+  it('test_done_without_meta_keeps_local_id', async () => {
+    // meta 缺失 assistant_message_id 时退回本地负数 id，但仍要能正常收尾
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        streamResponse([
+          frame('meta', { conversation_id: 1 }),
+          frame('content', { delta: '内容' }),
+          frame('done', { finish_reason: 'stop', usage: null, elapsed_ms: 1, title: null }),
+        ]),
+      ),
+    )
+
+    await useChatStore.getState().send(input)
+
+    const assistant = useChatStore.getState().messages.at(-1)
+    expect(assistant?.content).toBe('内容')
+    expect(assistant?.id).toBeLessThan(0)
   })
 
   it('test_stop_keeps_partial_content_and_marks_interrupted', async () => {

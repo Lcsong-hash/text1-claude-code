@@ -72,8 +72,8 @@ interface ChatState {
   error: string | null
   /** 正在生成的那一轮；非生成态为 null。 */
   live: LiveTurn | null
-  /** 切换到指定会话并加载历史；清空上一轮的残留状态。 */
-  openConversation: (conversationId: number) => Promise<void>
+  /** 切换到指定会话并加载历史；加载成功返回 true，失败返回 false（供页面决定是否补会话栏条目）。 */
+  openConversation: (conversationId: number) => Promise<boolean>
   /** 发送一条消息；conversationId 必须已经确定。 */
   send: (input: {
     content: string
@@ -83,6 +83,8 @@ interface ChatState {
   }) => Promise<void>
   /** 用户点“停止”：中断流并保留已收到的内容。 */
   stop: () => void
+  /** 清空当前会话（会话打不开时用）：保留 error 文案供页面展示。 */
+  reset: () => void
 }
 
 /**
@@ -254,14 +256,16 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       const rows = await api<MessageRow[]>(`/api/conversations/${conversationId}/messages`)
       // 请求期间用户可能又切走了：只接受仍然属于当前会话的结果
       if (get().conversationId !== conversationId) {
-        return
+        return false
       }
       set({ messages: Array.isArray(rows) ? rows.map(toChatMessage) : [] })
+      return true
     } catch (err) {
-      if (get().conversationId !== conversationId) {
-        return
+      if (get().conversationId === conversationId) {
+        // 404（不存在或不属于当前用户）也在这里落成一句可读的中文提示
+        set({ error: err instanceof Error ? err.message : '加载消息失败' })
       }
-      set({ error: err instanceof Error ? err.message : '加载消息失败' })
+      return false
     } finally {
       if (get().conversationId === conversationId) {
         set({ loading: false })
@@ -281,6 +285,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     // 用户消息乐观上屏：先给本地 id，meta 到达后换成后端 id
     const optimisticId = localId()
     let userMessageId = optimisticId
+    // 助手消息只在收尾时进数组：meta 给了真实 id 就用它，否则退回本地 id
+    let assistantMessageId: number | null = null
     let terminal = false
 
     const run: RunState = {
@@ -344,7 +350,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       }
       // 最终内容直接取 buffer：待执行的合帧已取消，不能再依赖它写入
       const assistant: ChatMessage = {
-        id: localId(),
+        id: assistantMessageId ?? localId(),
         role: 'assistant',
         content: run.buffer.content,
         reasoning: run.buffer.reasoning || null,
@@ -384,7 +390,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
           switch (event) {
             case 'meta': {
-              const row = data as { user_message_id?: unknown }
+              const row = data as {
+                user_message_id?: unknown
+                assistant_message_id?: unknown
+              }
+              if (typeof row.assistant_message_id === 'number') {
+                assistantMessageId = row.assistant_message_id
+              }
               if (typeof row.user_message_id === 'number') {
                 userMessageId = row.user_message_id
                 // 用后端真实 id 替换乐观 id，避免后续操作拿到负数 id
@@ -496,6 +508,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           : state.messages.filter((item) => item.id !== optimisticId),
       }))
     }
+  },
+
+  reset() {
+    abandonRun()
+    set({ conversationId: null, messages: [], streaming: false, loading: false, live: null })
   },
 
   stop() {

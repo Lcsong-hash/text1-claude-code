@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import Composer from '../components/Composer'
@@ -36,6 +36,7 @@ export default function Chat() {
   const loadConversations = useConversationStore((state) => state.load)
   const createConversation = useConversationStore((state) => state.create)
   const ensureKnown = useConversationStore((state) => state.ensureKnown)
+  const removeProvisional = useConversationStore((state) => state.removeProvisional)
 
   const messages = useChatStore((state) => state.messages)
   const live = useChatStore((state) => state.live)
@@ -46,9 +47,13 @@ export default function Chat() {
   const openConversation = useChatStore((state) => state.openConversation)
   const send = useChatStore((state) => state.send)
   const stop = useChatStore((state) => state.stop)
+  const resetChat = useChatStore((state) => state.reset)
 
   const [sending, setSending] = useState(false)
   const queryId = parseConversationId(searchParams.get('c'))
+  // 打不开的 id 只尝试一次：否则「openConversation 失败 → reset → effect 再跑」
+  // 会变成无限重试，界面和测试都停不下来
+  const failedIdRef = useRef<number | null>(null)
 
   // 首屏拉会话列表；列表接口尚未实现时静默失败，不影响本次新建的会话
   useEffect(() => {
@@ -57,17 +62,34 @@ export default function Chat() {
 
   // URL 是选中状态的唯一来源：`?c=` 变化就切会话
   useEffect(() => {
-    if (queryId === null) {
+    if (queryId === null || queryId === activeId || failedIdRef.current === queryId) {
       return
     }
-    if (queryId !== activeId) {
-      // 刷新前创建的会话可能不在列表里：先补一条占位，避免会话栏空白
-      if (!conversations.some((item) => item.id === queryId)) {
+    // 只有加载成功才把未知会话补进列表。`?c=` 完全可能是不存在或别人的 id，
+    // 先插条目会让会话栏与顶栏留下一条永远打不开的“新对话”幽灵项。
+    void (async () => {
+      const ok = await openConversation(queryId)
+      if (ok) {
+        failedIdRef.current = null
         ensureKnown(queryId, DEFAULT_TITLE)
+        return
       }
-      void openConversation(queryId)
-    }
-  }, [queryId, activeId, openConversation, conversations, ensureKnown])
+      failedIdRef.current = queryId
+      // 打不开：撤掉占位条目，并把 URL 退回到“未选中”状态，
+      // 否则刷新会一直重试，发送也会一直打到这个不存在的会话上
+      removeProvisional(queryId)
+      resetChat()
+      setSearchParams({}, { replace: true })
+    })()
+  }, [
+    queryId,
+    activeId,
+    openConversation,
+    ensureKnown,
+    removeProvisional,
+    resetChat,
+    setSearchParams,
+  ])
 
   const activeConversation = conversations.find((item) => item.id === (queryId ?? activeId))
 
@@ -189,7 +211,8 @@ export default function Chat() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-200 bg-white/70 px-4 backdrop-blur sm:px-6">
           <h1 className="truncate text-sm font-medium text-zinc-800">
-            {activeConversation?.title || DEFAULT_TITLE}
+            {/* 没有选中会话时显示占位标题「新对话」；选中了但标题为空才用默认值 */}
+            {activeConversation ? activeConversation.title || DEFAULT_TITLE : '未选择会话'}
           </h1>
           {streaming && (
             <span className="flex items-center gap-1.5 text-xs text-zinc-400">

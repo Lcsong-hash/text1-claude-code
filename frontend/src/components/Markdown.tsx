@@ -112,14 +112,15 @@ export default function MarkdownView({ children, isStreaming = false }: Markdown
               </CodeBlock>
             )
           },
-          a(props) {
-            // 外链统一新窗口打开，并断开 opener 引用
-            return <a {...props} target="_blank" rel="noopener noreferrer" />
+          a({ node: _node, ...rest }) {
+            // 必须把 react-markdown 的 node（hast 内部结构）摘掉再展开到 DOM，
+            // 否则会渲染出 node="[object Object]" 属性
+            return <a {...rest} target="_blank" rel="noopener noreferrer" />
           },
-          table(props) {
+          table({ node: _node, ...rest }) {
             return (
               <div className="my-4 overflow-x-auto">
-                <table {...props} />
+                <table {...rest} />
               </div>
             )
           },
