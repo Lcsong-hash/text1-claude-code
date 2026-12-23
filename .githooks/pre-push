@@ -1,0 +1,13 @@
+#!/bin/sh
+# 拦截对 main 的任何推送。main 只接受 PR 合并。
+# 启用：git config core.hooksPath .githooks
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    if [ "$remote_ref" = "refs/heads/main" ]; then
+        echo "✗ 拒绝推送：main 分支受保护。"
+        echo "  请从 feature 分支提交 PR 合并到 dev，再由 dev 走 PR 合并到 main。"
+        echo "  详见 docs/gitflow.md"
+        exit 1
+    fi
+done
+exit 0
