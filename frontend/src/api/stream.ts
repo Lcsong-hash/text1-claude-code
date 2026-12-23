@@ -276,6 +276,9 @@ export async function streamChat({
 
   // 收尾时把解码器里剩余的字节冲出来，避免丢掉流末尾的半个字符
   drain(decoder.decode())
+  // 代理可能吞掉最后一帧的结尾空行：补一个分隔符把残帧试着解析一次。
+  // 截断的 JSON 会被 JSON.parse 拒绝并丢弃，因此这里不会凭空造出事件。
+  drain('\n\n')
 
   if (!terminated) {
     throw new StreamError('stream_incomplete', '连接意外中断，回答未完成，请重试')

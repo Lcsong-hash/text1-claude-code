@@ -99,14 +99,15 @@ export default function Composer({ onSend, onStop, streaming }: ComposerProps) {
 
   return (
     <div className="border-t border-zinc-200 bg-white/80 backdrop-blur">
-      <div className="mx-auto w-full max-w-[760px] px-6 py-3">
-        <div className="mb-2 flex items-center gap-2">
+      <div className="mx-auto w-full max-w-[760px] px-4 py-3 sm:px-6">
+        {/* 窄屏时开关换行而不是被裁掉 */}
+        <div className="mb-2 flex flex-wrap items-center gap-2">
           <label className="sr-only" htmlFor="composer-model">
             模型
           </label>
           <select
             id="composer-model"
-            className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-600 outline-none transition focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className="max-w-[45vw] rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-600 outline-none transition focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
             value={model}
             disabled={streaming}
             onChange={(event) => setModel(event.target.value as ModelId)}
@@ -132,17 +133,17 @@ export default function Composer({ onSend, onStop, streaming }: ComposerProps) {
           />
         </div>
 
-        <div className="flex items-end gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(24,24,27,0.04)] transition focus-within:border-accent/40">
+        <div className="flex items-end gap-2 rounded-2xl border border-zinc-200 bg-white px-3 py-2.5 shadow-[0_1px_2px_rgba(24,24,27,0.04)] transition focus-within:border-accent/40 sm:gap-3 sm:px-4 sm:py-3">
           <label className="sr-only" htmlFor="composer-content">
             消息内容
           </label>
           <textarea
             id="composer-content"
             ref={textareaRef}
-            className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent text-[15px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-400"
+            className="max-h-[200px] min-h-[24px] w-full min-w-0 flex-1 resize-none bg-transparent text-[15px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-400"
             rows={1}
             value={content}
-            placeholder="给 DeepSeek 发送消息，Enter 发送，Shift+Enter 换行"
+            placeholder="给 DeepSeek 发送消息…"
             onChange={(event) => setContent(event.target.value)}
             onKeyDown={handleKeyDown}
           />
@@ -167,8 +168,8 @@ export default function Composer({ onSend, onStop, streaming }: ComposerProps) {
           )}
         </div>
 
-        <p className="mt-1.5 flex justify-between text-[11px] text-zinc-400">
-          <span>Enter 发送，Shift+Enter 换行</span>
+        <p className="mt-1.5 flex flex-wrap justify-between gap-2 text-[11px] text-zinc-400">
+          <span className="hidden sm:inline">Enter 发送，Shift+Enter 换行</span>
           {trimmed.length > MAX_CONTENT_CHARS && (
             <span className="text-red-500">消息不能超过 {MAX_CONTENT_CHARS} 字</span>
           )}

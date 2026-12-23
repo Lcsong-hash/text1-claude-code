@@ -439,7 +439,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
               const message =
                 readString(data, 'message', '') || '生成失败，请稍后重试'
               settle({
-                finishReason: 'error',
+                // 与后端落库保持一致：生成期出错也记为 aborted
+                finishReason: 'aborted',
                 usage: null,
                 interrupted: false,
                 error: message,

@@ -80,9 +80,14 @@ function AssistantBlock({
   message,
   streaming = false,
 }: {
-  message: Pick<ChatMessage, 'content' | 'reasoning' | 'sources' | 'interrupted' | 'error'>
+  message: Pick<
+    ChatMessage,
+    'content' | 'reasoning' | 'sources' | 'interrupted' | 'error' | 'finishReason'
+  >
   streaming?: boolean
 }) {
+  // 停止生成：本轮标记 interrupted；从历史回看时后端只留下 finish_reason=aborted
+  const stopped = message.interrupted || message.finishReason === 'aborted'
   return (
     <div className="py-3">
       {message.reasoning && <ThinkingBlock content={message.reasoning} streaming={streaming} />}
@@ -105,9 +110,7 @@ function AssistantBlock({
         <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{message.error}</p>
       )}
 
-      {message.interrupted && !message.error && (
-        <p className="mt-2 text-xs text-zinc-400">已停止</p>
-      )}
+      {stopped && !message.error && <p className="mt-2 text-xs text-zinc-400">已停止</p>}
 
       <SourcesPlaceholder items={message.sources} />
     </div>
@@ -151,7 +154,7 @@ export default function MessageList({ messages, live, loading = false }: Message
 
   return (
     <div className="flex-1 overflow-y-auto" ref={containerRef}>
-      <div className="mx-auto w-full max-w-[760px] px-6 py-6">
+      <div className="mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6">
         {loading && messages.length === 0 && (
           <p className="py-10 text-center text-sm text-zinc-400">正在加载消息…</p>
         )}
@@ -184,6 +187,7 @@ export default function MessageList({ messages, live, loading = false }: Message
                 sources: live.sources,
                 interrupted: false,
                 error: live.error,
+                finishReason: null,
               }}
             />
           </div>

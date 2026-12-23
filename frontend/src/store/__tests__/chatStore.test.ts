@@ -186,6 +186,29 @@ describe('chatStore 流式合帧', () => {
     expect(state.messages).toHaveLength(0)
   })
 
+  it('test_error_event_ends_stream_with_message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        streamResponse([
+          frame('content', { delta: '说到一半' }),
+          frame('error', { code: 'upstream_error', message: '上游服务异常（500），请稍后重试' }),
+        ]),
+      ),
+    )
+
+    await useChatStore.getState().send(input)
+
+    const state = useChatStore.getState()
+    expect(state.streaming).toBe(false)
+    expect(state.live).toBeNull()
+    expect(state.messages.at(-1)).toMatchObject({
+      content: '说到一半',
+      error: '上游服务异常（500），请稍后重试',
+      interrupted: false,
+    })
+  })
+
   it('test_switching_conversation_drops_old_stream_increments', async () => {
     let release: () => void = () => undefined
     const gate = new Promise<void>((resolve) => {

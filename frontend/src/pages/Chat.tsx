@@ -106,8 +106,9 @@ export default function Chat() {
       if (conversationId === null) {
         const conversation = await createConversation()
         conversationId = conversation.id
-        selectConversation(conversation.id)
+        // 先切 store 再写 URL：URL 变化触发的 effect 看到 activeId 已同步，不会重复拉历史
         await openConversation(conversation.id)
+        selectConversation(conversation.id)
       }
       await send(input)
       // HTTP 错误（409/422/网络）由 chatStore 记进 error；发送被接受时没有顶层错误
@@ -123,16 +124,16 @@ export default function Chat() {
 
   return (
     <div className="flex h-dvh overflow-hidden bg-zinc-50">
-      {/* 左侧会话栏：固定 260px */}
-      <aside className="flex w-[260px] shrink-0 flex-col border-r border-zinc-200 bg-white/70">
-        <div className="flex items-center gap-2.5 px-4 py-4">
+      {/* 左侧会话栏：常规 260px；窄屏收窄到 168px（仍保留列表，否则选不到会话） */}
+      <aside className="flex w-[168px] shrink-0 flex-col border-r border-zinc-200 bg-white/70 sm:w-[260px]">
+        <div className="flex items-center gap-2.5 px-3 py-4 sm:px-4">
           <span className="flex size-8 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-white">
             深
           </span>
           <span className="text-sm font-medium text-zinc-800">DeepSeek 对话</span>
         </div>
 
-        <div className="px-3">
+        <div className="px-2 sm:px-3">
           <button
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-sm text-zinc-600 transition hover:border-accent/50 hover:text-accent"
             type="button"
@@ -172,7 +173,8 @@ export default function Chat() {
         </nav>
 
         <div className="flex items-center justify-between border-t border-zinc-200 px-4 py-3 text-sm">
-          <span className="truncate text-zinc-500">{user?.username}</span>
+          {/* min-w-0 让 truncate 生效，窄栏下长用户名不会撑破布局 */}
+          <span className="min-w-0 truncate text-zinc-500">{user?.username}</span>
           <button
             className="rounded-md px-2 py-1 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900"
             type="button"
@@ -185,7 +187,7 @@ export default function Chat() {
 
       {/* 右侧对话区 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-200 bg-white/70 px-6 backdrop-blur">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-200 bg-white/70 px-4 backdrop-blur sm:px-6">
           <h1 className="truncate text-sm font-medium text-zinc-800">
             {activeConversation?.title || DEFAULT_TITLE}
           </h1>
@@ -198,7 +200,7 @@ export default function Chat() {
         </header>
 
         {chatError && (
-          <div className="shrink-0 border-b border-red-100 bg-red-50 px-6 py-2 text-sm text-red-600">
+          <div className="shrink-0 border-b border-red-100 bg-red-50 px-4 py-2 text-sm text-red-600 sm:px-6">
             {chatError}
           </div>
         )}
