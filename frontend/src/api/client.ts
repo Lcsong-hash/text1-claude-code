@@ -18,24 +18,31 @@ export class ApiError extends Error {
 /** 会话失效时的处理方式：清理本地状态后跳转登录页。 */
 type UnauthorizedHandler = () => void
 
-// 未接入路由时退化为整页跳转；App 挂载后会用路由跳转覆盖它
-let unauthorizedHandler: UnauthorizedHandler | null = () => {
+/** 默认处理器：尚未接入路由时退化为整页跳转。 */
+function locationRedirect(): void {
   window.location.assign('/login')
 }
 
-/**
- * 注入 401 处理函数（通常由 App 传入路由的 navigate）。
- * 传 null 表示关闭自动跳转。
- */
+let unauthorizedHandler: UnauthorizedHandler | null = locationRedirect
+
+/** 注入 401 处理函数（App 会传入路由的 navigate）。传 null 表示不跳转。 */
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler
 }
 
-/** 这两个接口的 401 属于业务结果，不是会话过期，不能触发跳转。 */
-function isCredentialProbe(path: string): boolean {
-  // /api/auth/me：首次加载时必然可能 401，若跳转会造成 /login ↔ / 死循环
-  // /api/auth/login：密码错误本身返回 401，跳转会清掉页面上的错误提示
-  return path.startsWith('/api/auth/me') || path.startsWith('/api/auth/login')
+/** 恢复默认的整页跳转处理器。 */
+export function resetUnauthorizedHandler(): void {
+  unauthorizedHandler = locationRedirect
+}
+
+/** 单次请求的可选项。 */
+export interface ApiOptions {
+  /**
+   * 为 true 时，本次请求的 401 不触发跳转。
+   * 只用于「探测登录态」这类预期内的 401（loadMe / 登录失败），
+   * 且必须逐次显式传入，避免按路径永久豁免而漏掉真正的会话过期。
+   */
+  noAuthRedirect?: boolean
 }
 
 /** 读取响应体：204 或空体返回 null，非 JSON 也不抛异常。 */
@@ -76,10 +83,14 @@ function fallbackMessage(status: number): string {
 
 /**
  * 请求后端接口。
- * Cookie 为 httpOnly，前端读不到，必须靠 credentials: "include" 让浏览器自动携带；
- * 非 2xx 时抛出 ApiError，401 还会清空本地用户并跳转登录页。
+ * Cookie 为 httpOnly，前端读不到，必须靠 credentials: "include" 让浏览器自动携带。
+ * 非 2xx 抛 ApiError；任何 401 都会清空本地用户，除非显式传入 noAuthRedirect 才不跳转。
  */
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function api<T>(
+  path: string,
+  init: RequestInit = {},
+  options: ApiOptions = {},
+): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body != null && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
@@ -93,12 +104,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await readBody(response)
 
   if (!response.ok) {
-    const detail = extractDetail(body) ?? fallbackMessage(response.status)
-    if (response.status === 401 && !isCredentialProbe(path)) {
+    if (response.status === 401) {
+      // 不论是否跳转都先清空：否则 Cookie 过期后界面会停在“已登录”的空壳里
       useAuthStore.setState({ user: null })
-      unauthorizedHandler?.()
+      if (!options.noAuthRedirect) {
+        unauthorizedHandler?.()
+      }
     }
-    throw new ApiError(response.status, detail)
+    throw new ApiError(response.status, extractDetail(body) ?? fallbackMessage(response.status))
   }
 
   return body as T

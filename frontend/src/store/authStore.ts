@@ -26,10 +26,15 @@ export const useAuthStore = create<AuthState>()((set) => ({
   loading: true,
 
   async login(username, password) {
-    const user = await api<AuthUser>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    })
+    // 密码错误本身返回 401：不跳转，否则页面上的错误提示会被清掉
+    const user = await api<AuthUser>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+      { noAuthRedirect: true },
+    )
     set({ user, loading: false })
   },
 
@@ -54,7 +59,8 @@ export const useAuthStore = create<AuthState>()((set) => ({
   async loadMe() {
     set({ loading: true })
     try {
-      const user = await api<AuthUser>('/api/auth/me')
+      // 首屏探测登录态拿到 401 是正常结果，不能跳转，否则 / ↔ /login 会来回重定向
+      const user = await api<AuthUser>('/api/auth/me', {}, { noAuthRedirect: true })
       set({ user })
     } catch {
       // 401 表示 Cookie 不存在或已过期，属正常情况；其它错误同样按未登录处理

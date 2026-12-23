@@ -19,7 +19,8 @@ export function validatePassword(password: string): string | null {
   if (!password) {
     return '请输入密码'
   }
-  if (password.length < 6) {
+  // 后端按码点（pydantic 的字符数）判断下限，emoji 等代理对必须算 1 个字符
+  if ([...password].length < 6) {
     return '密码至少 6 个字符'
   }
   if (new TextEncoder().encode(password).length > 72) {
