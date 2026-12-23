@@ -136,13 +136,19 @@ async def load_messages(session, conversation_id: int) -> list[Message]:
     return list(result)
 
 
-def make_message(role: str, content: str, reasoning: str | None = None) -> Message:
+def make_message(
+    role: str,
+    content: str,
+    reasoning: str | None = None,
+    tool_calls: list | None = None,
+) -> Message:
     """构造仅用于 build_history 的内存 Message（不落库）。"""
     return Message(
         conversation_id=1,
         role=role,
         content=content,
         reasoning_content=reasoning,
+        server_tool_calls=tool_calls,
         model="deepseek-flash",
         thinking=False,
         web_search=False,
@@ -174,8 +180,8 @@ def test_build_history_is_pure_and_shapes_messages():
     assert snapshot() == before
 
 
-def test_build_history_skips_contentless_assistant_rows():
-    """正文与思考都为空的 assistant 占位行（上游一开始就失败）不进历史。"""
+def test_build_history_skips_truly_empty_assistant_rows():
+    """正文、思考、工具调用全空的 assistant 占位行（上游一开始就失败）不进历史。"""
     messages = [
         make_message("user", "第一问"),
         make_message("assistant", "", None),
@@ -186,6 +192,24 @@ def test_build_history_skips_contentless_assistant_rows():
 
     assert history == [
         {"role": "user", "content": "第一问"},
+        {"role": "user", "content": "第二问"},
+    ]
+
+
+def test_build_history_keeps_tool_call_rows_with_empty_content():
+    """带 server_tool_calls 的空正文行走真实上下文：必须保留，且仍带空 reasoning_content。"""
+    calls = [{"index": 0, "calls": [{"type": "deepseek_web_search", "status": "completed"}]}]
+    messages = [
+        make_message("user", "第一问"),
+        make_message("assistant", "", None, tool_calls=calls),
+        make_message("user", "第二问"),
+    ]
+
+    history = chat_module.build_history(messages, include_reasoning=True)
+
+    assert history == [
+        {"role": "user", "content": "第一问"},
+        {"role": "assistant", "content": "", "reasoning_content": ""},
         {"role": "user", "content": "第二问"},
     ]
 
@@ -239,6 +263,9 @@ async def test_sse_emits_meta_then_content(client, monkeypatch):
     names = [name for name, _ in frames]
     assert names[0] == "meta"
     assert "content" in names
+    # 成功路径：恰好一帧 done，且没有 error
+    assert names.count("done") == 1
+    assert "error" not in names
     assert names[-1] == "done"
 
     meta = frames[0][1]
@@ -376,6 +403,42 @@ async def test_history_omits_reasoning_when_web_search_disabled(
     assert "reasoning_content" not in assistant_items[0]
 
 
+async def test_history_omits_reasoning_when_thinking_on_but_web_search_off(
+    client, session, monkeypatch
+):
+    """本轮 thinking=True 但 web_search=False：历史仍不得带 reasoning_content。
+
+    决定回传与否的是本轮联网开关，而不是思考开关（spec §3.8）。
+    """
+    calls = install_fake_upstream(monkeypatch)
+    await register(client, "alice")
+    conversation_id = await create_conversation(client)
+    session.add(
+        Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content="上一轮回答",
+            reasoning_content="上一轮思考",
+            model="deepseek-flash",
+            thinking=True,
+            web_search=False,
+        )
+    )
+    await session.commit()
+
+    resp = await client.post(
+        f"/api/conversations/{conversation_id}/messages",
+        json=chat_body(thinking=True, web_search=False),
+    )
+
+    assert resp.status_code == 200
+    assert calls[0]["thinking"] is True
+    assert calls[0]["web_search"] is False
+    assistant_items = [item for item in calls[0]["messages"] if item["role"] == "assistant"]
+    assert len(assistant_items) == 1
+    assert "reasoning_content" not in assistant_items[0]
+
+
 async def test_concurrent_send_returns_409(client, session, monkeypatch):
     """同一会话并发两次发送，第二次返回 409，且不产生重复消息（Review Focus 4）。"""
     gate = asyncio.Event()
@@ -481,7 +544,11 @@ async def test_first_round_sets_conversation_title(client, session, monkeypatch)
 
 
 async def test_truncated_stream_persists_aborted(client, session, monkeypatch):
-    """上游在 finish_reason 之前断开：落库已收到的内容并标记 aborted，不下发 done。"""
+    """上游在 finish_reason 前断开：落库已收到的内容标 aborted，并以 error 收尾。
+
+    契约：一条流必然且只以 done 或 error 之一结束。收到半截内容也不能省略
+    error，否则前端会永远停在“生成中”。
+    """
     install_fake_upstream(monkeypatch, load_chunks(keep_final=False))
     await register(client, "alice")
     conversation_id = await create_conversation(client)
@@ -491,13 +558,48 @@ async def test_truncated_stream_persists_aborted(client, session, monkeypatch):
     )
 
     assert resp.status_code == 200
-    names = [name for name, _ in parse_frames(resp.text)]
+    frames = parse_frames(resp.text)
+    names = [name for name, _ in frames]
     assert "done" not in names
-    # 已经收到过内容：不再补 error 事件
-    assert "error" not in names
+    assert names[-1] == "error"
+    assert frames[-1][1]["code"] == "upstream_aborted"
+    assert frames[-1][1]["message"]
+    # 半截内容先送到了
+    assert "content" in names
 
     assistant = (await load_messages(session, conversation_id))[1]
     assert assistant.content == "Hello"
+    assert assistant.reasoning_content.startswith("我先想一下")
+    # 截断发生在末帧之前，来源仍随 call_completed 收集并落库
+    assert len(assistant.sources) == 2
+    assert assistant.finish_reason == "aborted"
+
+
+async def test_upstream_error_midstream_still_emits_error(client, session, monkeypatch):
+    """中途出现异常且已收到部分内容：仍必须以 error 收尾，且半截内容落库。"""
+    chunks = load_chunks(keep_final=False)
+
+    async def fake_stream(messages, *, model, thinking, web_search):
+        for chunk in chunks[:3]:
+            yield chunk
+        raise UpstreamError(502, "bad gateway")
+
+    monkeypatch.setattr(chat_module, "stream_chat", fake_stream)
+    await register(client, "alice")
+    conversation_id = await create_conversation(client)
+
+    resp = await client.post(
+        f"/api/conversations/{conversation_id}/messages", json=chat_body()
+    )
+
+    assert resp.status_code == 200
+    frames = parse_frames(resp.text)
+    names = [name for name, _ in frames]
+    assert names[-1] == "error"
+    assert frames[-1][1]["code"] == "upstream_error"
+    assert names.count("error") == 1
+
+    assistant = (await load_messages(session, conversation_id))[1]
     assert assistant.reasoning_content.startswith("我先想一下")
     assert assistant.finish_reason == "aborted"
 
@@ -576,8 +678,15 @@ async def test_client_abort_midstream_persists_partial_and_releases_lock(
     assert again.status_code == 200
 
 
-async def test_disconnect_before_first_byte_still_releases_lock(client, session, monkeypatch):
-    """客户端在流开始前就断开：收尾仍要落库并释放锁，否则会话会被永久锁死。"""
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_disconnect_before_first_byte_still_releases_lock(
+    client, session, monkeypatch, spec_version
+):
+    """客户端在流开始前就断开：收尾仍要落库并释放锁，否则会话会被永久锁死。
+
+    uvicorn 发的是 `spec_version 2.3`，走 Starlette 的任务组分支；2.4 走单任务
+    分支。两条分支都必须覆盖，否则测试可能在真实服务器上不成立。
+    """
     install_fake_upstream(monkeypatch)
     await register(client, "alice")
     conversation_id = await create_conversation(client)
@@ -597,7 +706,9 @@ async def test_disconnect_before_first_byte_still_releases_lock(client, session,
     # 直接驱动响应对象；第一帧发出前就模拟断开
     with pytest.raises(DisconnectedError):
         await response.__call__(
-            {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "POST"}, receive, send
+            {"type": "http", "asgi": {"spec_version": spec_version}, "method": "POST"},
+            receive,
+            send,
         )
 
     # 一次也没迭代到生成器，但锁与落库都必须已完成
@@ -646,6 +757,12 @@ async def test_messages_endpoint_returns_history_with_reasoning(client, session,
     assert [row["role"] for row in rows] == ["user", "assistant"]
     assert rows[0]["content"] == "你好"
     assert rows[1]["reasoning_content"].startswith("我先想一下")
-    assert rows[1]["sources"][0]["url"] == "https://example.com/news"
+    assert rows[1]["sources"][0] == {
+        "url": "https://example.com/news",
+        "title": "示例新闻",
+        "snippet": "这是一条示例摘要。",
+        "site_name": "示例新闻站",
+        "published_at": "2026-12-20T08:00:00+00:00",
+    }
     assert rows[1]["usage"]["total_tokens"] == 165
     assert rows[1]["finish_reason"] == "stop"

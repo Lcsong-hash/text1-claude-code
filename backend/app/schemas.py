@@ -55,6 +55,16 @@ class ConversationOut(BaseModel):
     updated_at: datetime
 
 
+class SourceOut(BaseModel):
+    """来源卡片：只暴露 spec §6 约定的字段，不透传上游原始结构。"""
+
+    url: str
+    title: str | None = None
+    snippet: str | None = None
+    site_name: str | None = None
+    published_at: str | None = None
+
+
 class MessageOut(BaseModel):
     """消息对外表示：assistant 行带上思考、来源与用量，供历史回看渲染。"""
 
@@ -64,7 +74,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     reasoning_content: str | None = None
-    sources: list | None = None
+    sources: list[SourceOut] | None = None
     usage: dict | None = None
     finish_reason: str | None = None
     model: str

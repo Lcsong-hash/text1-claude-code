@@ -80,9 +80,10 @@ def build_history(messages: list[Message], *, include_reasoning: bool) -> list[d
     history: list[dict] = []
     for message in messages:
         if message.role == "assistant":
-            # 上一轮一开始就失败时会留下正文与思考都为空的占位行；
-            # 这种行没有任何信息，回传空 assistant 消息反而可能被上游拒绝
-            if not message.content and not message.reasoning_content:
+            # 只有「正文、思考、工具调用」全空的占位行才可以丢弃：那是上一轮
+            # 一开始就失败的回合，没有任何可回放的内容。带 server_tool_calls
+            # 的空正文行是真实上下文（例如只做了搜索），必须保留。
+            if not message.content and not message.reasoning_content and not message.server_tool_calls:
                 continue
             item: dict = {"role": "assistant", "content": message.content}
             if include_reasoning:
@@ -248,9 +249,9 @@ async def send_message(
     async def finalize() -> None:
         """收尾：落库已收到的内容并释放会话锁；重复调用只生效一次。
 
-        正常结束、异常、客户端中途断开都会走到这里。之所以还要挂在
-        `BackgroundTask` 上：客户端在第一个字节之前就断开时，生成器可能
-        根本没开始迭代，它的 finally 不会执行，锁会永远锁住该会话。
+        正常结束、异常、客户端中途断开都会走到这里。除生成器自身的 finally
+        外，响应对象的 `__call__` 也会调用它：客户端在第一个字节之前就断开时，
+        生成器可能根本没开始迭代，finally 不会执行，锁会永远锁住该会话。
         """
         nonlocal finalized
         if finalized:
@@ -271,7 +272,13 @@ async def send_message(
             _release_lock(conversation.id, lock)
 
     async def event_stream() -> AsyncIterator[str]:
-        """逐帧产出项目事件，并在收尾时统一落库、释放会话锁。"""
+        """逐帧产出项目事件，并在收尾时统一落库、释放会话锁。
+
+        事件契约（spec §6）：一条流**必然且只**以 `done` 或 `error` 其中之一收尾。
+        `done` 只表示正常结束；任何异常、截断都必须补一帧 `error`，否则前端会
+        永远停在“生成中”。已经收到的半截内容照常落库并标 `aborted`。
+        客户端主动断开时不再补帧（没人接收了），但仍会落库与释放锁。
+        """
         started_at = time.monotonic()
         done_sent = False
         try:
@@ -301,15 +308,14 @@ async def send_message(
                             }
                         yield frame(event, event_payload)
                 state.mark_stream_end()
-                # 上游在给出 finish_reason 前断开且一个字节都没产出：只能靠 error 事件收场
-                if state.truncated and not (state.content or state.reasoning or state.sources):
+                if state.truncated and not done_sent:
+                    # 截断（含已收到部分内容的情况）：补 terminal event
                     yield frame(
                         "error",
-                        {"code": "upstream_aborted", "message": "上游连接中断，请重试"},
+                        {"code": "upstream_aborted", "message": "连接中断，回答未完成，请重试"},
                     )
             except UpstreamError as exc:
-                # 已经收到过内容就不再插 error 帧，避免前端把半截回答清空
-                if not (state.content or state.reasoning or state.sources):
+                if not done_sent:
                     yield frame(
                         "error",
                         {
@@ -318,7 +324,7 @@ async def send_message(
                         },
                     )
             except Exception:  # noqa: BLE001 —— 任何生成期异常都必须转成事件而不是 500
-                if not (state.content or state.reasoning or state.sources):
+                if not done_sent:
                     yield frame(
                         "error",
                         {"code": "internal_error", "message": "生成过程中出现异常，请稍后重试"},
