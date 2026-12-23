@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import Composer from '../components/Composer'
@@ -51,45 +51,77 @@ export default function Chat() {
 
   const [sending, setSending] = useState(false)
   const queryId = parseConversationId(searchParams.get('c'))
-  // 打不开的 id 只尝试一次：否则「openConversation 失败 → reset → effect 再跑」
-  // 会变成无限重试，界面和测试都停不下来
-  const failedIdRef = useRef<number | null>(null)
+  /**
+   * 上一次自动加载失败的会话 id 与原因。
+   * 只用来挡住「同一份 URL 反复失败 → 自动重试」的死循环；用户主动点会话
+   * （selectConversation）会清掉它并触发一次重试。两种失败的处理差异在
+   * loadConversation 里：404 摘掉 `?c=`（永久打不开），网络/5xx 保留 `?c=`
+   * （刷新或再点一次即可重试）。
+   */
+  const failureRef = useRef<{ id: number; kind: 'not_found' | 'error' } | null>(null)
+  /** 用户每次主动点会话都 +1：强制 effect 重跑一次，绕过上面的失败记忆。 */
+  const [retryTick, setRetryTick] = useState(0)
+
+  /** 只摘掉 `c`，保留其它查询参数。 */
+  const clearSelectedParam = useCallback(() => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('c')
+        return next
+      },
+      { replace: true },
+    )
+  }, [setSearchParams])
 
   // 首屏拉会话列表；列表接口尚未实现时静默失败，不影响本次新建的会话
   useEffect(() => {
     void loadConversations()
   }, [loadConversations])
 
-  // URL 是选中状态的唯一来源：`?c=` 变化就切会话
-  useEffect(() => {
-    if (queryId === null || queryId === activeId || failedIdRef.current === queryId) {
-      return
-    }
-    // 只有加载成功才把未知会话补进列表。`?c=` 完全可能是不存在或别人的 id，
-    // 先插条目会让会话栏与顶栏留下一条永远打不开的“新对话”幽灵项。
-    void (async () => {
-      const ok = await openConversation(queryId)
-      if (ok) {
-        failedIdRef.current = null
-        ensureKnown(queryId, DEFAULT_TITLE)
+  /** 加载一个会话：成功补进会话栏，失败按原因收尾。 */
+  const loadConversation = useCallback(
+    async (conversationId: number) => {
+      const result = await openConversation(conversationId)
+      if (result === 'ok') {
+        failureRef.current = null
+        // 只有加载成功才把未知会话补进列表：`?c=` 完全可能是不存在或别人的
+        // id，先插条目会让会话栏与顶栏留下一条永远打不开的“新对话”幽灵项
+        ensureKnown(conversationId, DEFAULT_TITLE)
         return
       }
-      failedIdRef.current = queryId
-      // 打不开：撤掉占位条目，并把 URL 退回到“未选中”状态，
-      // 否则刷新会一直重试，发送也会一直打到这个不存在的会话上
-      removeProvisional(queryId)
+      if (result === 'stale') {
+        // 加载期间用户已经切走：当前会话的状态与新选择无关，不要动
+        return
+      }
+      failureRef.current = { id: conversationId, kind: result }
+      // 撤掉占位条目并把界面退回「未选中」：错误条会说明原因，
+      // 也避免发送一直打到加载失败的会话上
+      removeProvisional(conversationId)
       resetChat()
-      setSearchParams({}, { replace: true })
-    })()
-  }, [
-    queryId,
-    activeId,
-    openConversation,
-    ensureKnown,
-    removeProvisional,
-    resetChat,
-    setSearchParams,
-  ])
+      if (result === 'not_found') {
+        // 404 是永久性的：把 c 从 URL 摘掉，刷新也不会再打这个 id
+        clearSelectedParam()
+      }
+      // 网络/5xx 保留 ?c=：刷新页面（或点会话）就能重试，不用重新找会话
+    },
+    [openConversation, ensureKnown, removeProvisional, resetChat, clearSelectedParam],
+  )
+
+  // URL 是选中状态的唯一来源：`?c=` 变化就切会话
+  useEffect(() => {
+    if (queryId === null || queryId === activeId) {
+      return
+    }
+    // 同一个 id 刚失败过就不再自动重试（否则「失败 → effect 再跑」会变成
+    // 无限请求）。用户主动点会话会清掉失败记忆并让 retryTick +1，强制重试一次。
+    if (failureRef.current?.id === queryId) {
+      return
+    }
+    // 加载中的去重由上面的 `queryId === activeId` 兜住：openConversation 一进门
+    // 就把 activeId 设成本会话，effect 随后的重跑会直接返回。
+    void loadConversation(queryId)
+  }, [queryId, activeId, loadConversation, retryTick])
 
   const activeConversation = conversations.find((item) => item.id === (queryId ?? activeId))
 
@@ -98,8 +130,16 @@ export default function Chat() {
     navigate('/login', { replace: true })
   }
 
-  /** 选中会话：写 URL，由上面的 effect 负责加载消息。 */
+  /** 选中会话：写 URL，由上面的 effect 负责加载消息。用户主动选择即视为一次重试。 */
   function selectConversation(id: number) {
+    // 点会话是用户的显式意图：清掉失败记忆，让网络错误之后能重新加载
+    failureRef.current = null
+    // URL 里已经指向这个会话（加载失败后 activeId 可能被清空）：URL 不会变，
+    // 只能靠 retryTick 让 effect 重跑
+    if (queryId === id) {
+      setRetryTick((tick) => tick + 1)
+      return
+    }
     setSearchParams({ c: String(id) }, { replace: false })
   }
 
@@ -130,6 +170,8 @@ export default function Chat() {
         conversationId = conversation.id
         // 先切 store 再写 URL：URL 变化触发的 effect 看到 activeId 已同步，不会重复拉历史
         await openConversation(conversation.id)
+        // 新建的会话必然打得开，清掉上一条的失败记忆，避免它挡住后续加载
+        failureRef.current = null
         selectConversation(conversation.id)
       }
       await send(input)

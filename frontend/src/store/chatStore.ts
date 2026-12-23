@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { StreamError, streamChat } from '../api/stream'
 import type { ChatBody, DoneEvent, SourceItem, UsageInfo } from '../api/stream'
 import { useConversationStore } from './conversationStore'
@@ -45,6 +45,15 @@ export interface LiveTurn {
   interrupted: boolean
 }
 
+/**
+ * 打开会话的结果。
+ * - `ok`：历史已加载
+ * - `not_found`：404（会话不存在或不属于当前用户），重试没有意义
+ * - `error`：网络/5xx 等暂时性失败，后端恢复后可以重试
+ * - `stale`：加载期间用户已经切走，调用方不要动当前会话的状态
+ */
+export type OpenConversationResult = 'ok' | 'not_found' | 'error' | 'stale'
+
 /** 后端历史接口的消息形状（字段见 spec §7.2）。 */
 interface MessageRow {
   id: number
@@ -72,8 +81,8 @@ interface ChatState {
   error: string | null
   /** 正在生成的那一轮；非生成态为 null。 */
   live: LiveTurn | null
-  /** 切换到指定会话并加载历史；加载成功返回 true，失败返回 false（供页面决定是否补会话栏条目）。 */
-  openConversation: (conversationId: number) => Promise<boolean>
+  /** 切换到指定会话并加载历史；返回值供页面区分「打不开」的原因。 */
+  openConversation: (conversationId: number) => Promise<OpenConversationResult>
   /** 发送一条消息；conversationId 必须已经确定。 */
   send: (input: {
     content: string
@@ -256,16 +265,20 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       const rows = await api<MessageRow[]>(`/api/conversations/${conversationId}/messages`)
       // 请求期间用户可能又切走了：只接受仍然属于当前会话的结果
       if (get().conversationId !== conversationId) {
-        return false
+        return 'stale'
       }
       set({ messages: Array.isArray(rows) ? rows.map(toChatMessage) : [] })
-      return true
+      return 'ok'
     } catch (err) {
-      if (get().conversationId === conversationId) {
-        // 404（不存在或不属于当前用户）也在这里落成一句可读的中文提示
-        set({ error: err instanceof Error ? err.message : '加载消息失败' })
+      if (get().conversationId !== conversationId) {
+        return 'stale'
       }
-      return false
+      // 只有后端给的 detail 才适合直接展示；网络层的 "Failed to fetch" 之类
+      // 是英文报错，统一换成中文提示
+      set({
+        error: err instanceof ApiError ? err.detail : '网络异常，请稍后重试',
+      })
+      return err instanceof ApiError && err.status === 404 ? 'not_found' : 'error'
     } finally {
       if (get().conversationId === conversationId) {
         set({ loading: false })
