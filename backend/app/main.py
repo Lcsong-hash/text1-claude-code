@@ -1,4 +1,4 @@
-"""FastAPI 应用入口（最小骨架，后续任务挂载业务路由）。"""
+"""FastAPI 应用入口：装配业务路由与健康检查。"""
 
 from typing import Annotated
 
@@ -8,9 +8,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import router as auth_router
 from app.db import get_db
 
 app = FastAPI(title="DeepSeek 聊天后端")
+
+app.include_router(auth_router)
 
 
 @app.get("/api/health")
