@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 仓库：`git@github.com:Lcsong-hash/text1-claude-code.git`（公开）。本地路径 `C:/Users/29404/deepseek-chat`。
+- 仓库：`git@github.com:Lcsong-hash/text1-claude-code.git`（公开）。本地路径 `C:/Users/29404/text1-claude-code`。
 - 分支：`main`（受保护）、`dev`（集成）、`feature/*`（每个任务一条）。**任何任务开始前必须先 `git branch --show-current` 确认自己在正确的 feature 分支上。**
 - 禁止：向 `main` 直接提交、推送、修改；feature 分支直接 push 到 `dev`（一律走 PR）。
 - 唯一例外：仓库初始化时 `main` 尚无任何提交，用 GitHub Contents API 建一个 README 作为 bootstrap（本地 git 从不推 main）。此例外写入 `docs/gitflow.md`。
@@ -80,34 +80,40 @@
 **Interfaces:**
 - Produces: 分支模型、受保护 main、可用的 PR 工作流；后续所有 task 依赖它。
 
-- [ ] **Step 1: 用 Contents API 在 main 上建 bootstrap README**
+- [x] **Step 1: 用 Contents API 在 main 上建 bootstrap README**（已执行）
+
+用 Python 组 JSON 传体，避免 Windows 下中文经 shell 传输时的编码问题：
 
 ```bash
-gh api -X PUT /repos/Lcsong-hash/text1-claude-code/contents/README.md \
-  -f message="chore: 初始化仓库" \
-  -f content="$(printf '# DeepSeek 聊天页面\n\n课程考核项目。见 docs/superpowers/specs/ 与 docs/superpowers/plans/。\n' | base64 -w0)"
+python -c "
+import base64,json,subprocess
+p = r'C:/Users/29404/text1-claude-code/.bootstrap-readme.md'
+content = base64.b64encode(open(p,'rb').read()).decode()
+body = json.dumps({'message':'chore: 初始化仓库','content':content})
+subprocess.run(['gh','api','-X','PUT','repos/Lcsong-hash/text1-claude-code/contents/README.md','--input','-'],input=body,text=True)
+"
 ```
-预期：返回 `commit.sha`，`default_branch` 变为 `main`。
+预期：`git fetch origin` 后出现 `origin/main`。**注意 `gh api` 端点参数不要带前导 `/`**，Windows 下会被 Git Bash 改写成文件系统路径（报 `invalid API endpoint: "D:/Git/..."`）。
 
-- [ ] **Step 2: 克隆到本地并建立 dev 分支**
+- [x] **Step 2: 克隆到本地并建立 dev 分支**（已执行；目录为 `C:/Users/29404/text1-claude-code`）
 
 ```bash
-cd /c/Users/29404 && git clone git@github.com:Lcsong-hash/text1-claude-code.git deepseek-chat 2>/dev/null || (cd deepseek-chat && git fetch origin)
-cd /c/Users/29404/deepseek-chat && git checkout -b dev && git push -u origin dev
+cd /c/Users/29404 && git clone git@github.com:Lcsong-hash/text1-claude-code.git
+cd /c/Users/29404/text1-claude-code && git checkout -b dev origin/main && git push -u origin dev
 ```
 预期：`git branch -a` 显示 `main`、`dev`、`origin/main`、`origin/dev`。
 
-- [ ] **Step 3: 配置 main 保护（ruleset，失败则回退 branch protection）**
+- [x] **Step 3: 配置 main 保护（ruleset，失败则回退 branch protection）**（已执行，ruleset id `30280037`）
 
-`-f` 的数组语法会互相覆盖，改用 JSON 文件传体：
+**字段名是 `conditions.ref_name.include`，不是 `conditions.ref.include`**——写错会得到 HTTP 500 而错误体为空。`-f` 的数组语法会互相覆盖，必须传 JSON 文件：
 
 ```bash
-cat > /tmp/ruleset.json <<'JSON'
+cat > ruleset.json <<'JSON'
 {
   "name": "保护 main",
   "target": "branch",
   "enforcement": "active",
-  "conditions": { "ref": { "include": ["refs/heads/main"] } },
+  "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
   "rules": [
     { "type": "deletion" },
     { "type": "non_fast_forward" },
@@ -116,20 +122,27 @@ cat > /tmp/ruleset.json <<'JSON'
         "dismiss_stale_reviews_on_push": false,
         "require_code_owner_review": false,
         "require_last_push_approval": false,
-        "required_review_thread_resolution": false } }
+        "required_review_thread_resolution": false,
+        "allowed_merge_methods": ["merge", "squash", "rebase"] } }
   ]
 }
 JSON
-gh api -X POST /repos/Lcsong-hash/text1-claude-code/rulesets --input /tmp/ruleset.json
+cat ruleset.json | gh api -X POST repos/Lcsong-hash/text1-claude-code/rulesets --input - \
+  --jq '{id,name,enforcement,rules:[.rules[].type]}'
 ```
-预期：返回 ruleset id。校验：
+预期：`{"enforcement":"active","id":<n>,"name":"保护 main","rules":["deletion","non_fast_forward","pull_request"]}`。
+
+用 API 校验（**不要实际推 main 验证**）：
+
 ```bash
-gh api /repos/Lcsong-hash/text1-claude-code/rulesets | grep -o '"name": *"[^"]*"'
+gh api repos/Lcsong-hash/text1-claude-code/rulesets/<id> \
+  --jq '{name,enforcement,conditions:.conditions.ref_name.include,rules:[.rules[].type]}'
 ```
+
 若接口报 403/422（计划不支持），回退到旧版保护接口：
 
 ```bash
-cat > /tmp/protection.json <<'JSON'
+cat > protection.json <<'JSON'
 {
   "required_status_checks": null,
   "enforce_admins": true,
@@ -139,26 +152,33 @@ cat > /tmp/protection.json <<'JSON'
   "allow_deletions": false
 }
 JSON
-gh api -X PUT /repos/Lcsong-hash/text1-claude-code/branches/main/protection \
-  --input /tmp/protection.json -H "Accept: application/vnd.github+json"
+gh api -X PUT repos/Lcsong-hash/text1-claude-code/branches/main/protection \
+  --input protection.json -H "Accept: application/vnd.github+json"
 ```
 （`restrictions: null` 表示不限制推送人；禁删与禁强推由后两个字段管。）
 两条都失败则记录到 `docs/gitflow.md` 的"待人工确认"并告知用户。
 
-- [ ] **Step 4: 写 `.gitignore`**
+- [x] **Step 4: 写 `.gitignore`**（已执行）
 
 内容必须包含：`.env`、`*.env`（保留 `.env.example`）、`__pycache__/`、`.venv/`、`node_modules/`、`dist/`、`*.db`、`.pytest_cache/`、`.ruff_cache/`。
 
-- [ ] **Step 5: 写 `.githooks/pre-push` 并启用**
+- [x] **Step 5: 写 `.githooks/pre-push` 并启用**（已执行）
 
 脚本逻辑：遍历 stdin 的 `<local ref> <local sha> <remote ref> <remote sha>`，若 `remote ref` 为 `refs/heads/main` 则打印"main 受保护，请走 PR"并 `exit 1`。
 
 ```bash
 git config core.hooksPath .githooks && chmod +x .githooks/pre-push
 ```
-验证：`git push origin dev:main` 必须被拒（预期 exit 1）。**验证后不要真的改动 remote。**
+Windows 默认 `core.fileMode=false`，可执行位不会进 git；需：
 
-- [ ] **Step 6: 写 `.env.example`、`docs/gitflow.md`、PR 模板**
+```bash
+git config core.fileMode true
+git update-index --chmod=+x .githooks/pre-push
+```
+验证：`git push origin dev:main` 必须被本地 hook 拒绝（预期 exit 1，输出中文提示）。
+**不要用 `--no-verify` 绕过 hook 去试远程那层**——那属于故意绕过项目自己的保护规则；远程保护用 Step 3 的 API 校验即可。
+
+- [x] **Step 6: 写 `.env.example`、`docs/gitflow.md`、PR 模板**（已执行）
 
 `.env.example` 键：`MYSQL_ROOT_PASSWORD`、`MYSQL_DATABASE=deepseek_chat`、`MYSQL_USER`、`MYSQL_PASSWORD`、`DATABASE_URL`、`JWT_SECRET`、`DEEPSEEK_API_KEY=sk-请填写`、`DEEPSEEK_BASE_URL=https://api.deepseek.com`、`FRONTEND_PORT=8080`。
 
@@ -166,21 +186,22 @@ git config core.hooksPath .githooks && chmod +x .githooks/pre-push
 
 PR 模板：变更内容 / 对应评分项 / 验收步骤 / 截图 / 自测清单。
 
-- [ ] **Step 7: 提交并推送 dev**
+- [x] **Step 7: 提交并推送 dev**（已执行）
 
 ```bash
-git add .gitignore .githooks docs .github .env.example README.md docs/superpowers
-git commit -m "chore(仓库): 初始化工程骨架与 gitflow 约定"
-git push origin dev
+git add -A && git commit -m "chore(仓库): 初始化工程骨架、文档与 gitflow 约定"
+git push -u origin dev
 ```
 
-- [ ] **Step 8: 开 PR（dev → main 的第一次）并合并**
+- [x] **Step 8: 开 PR（dev → main 的第一次）并合并**（已执行，PR #1）
 
 ```bash
 gh pr create --base main --head dev --title "chore: 初始化工程骨架与文档" --body "..."
-gh pr merge --squash --delete-branch=false
+gh pr merge 1 --squash --delete-branch=false
 ```
 预期：PR 合并后 `main` 上有骨架。此后 `dev` 每次都从 `main` 同步：`git checkout dev && git pull origin dev`。
+
+**Task 0 已完成。** 实际产物比计划多两个文件：`.gitattributes`（统一 LF）与 `README.md`（完整版，非 bootstrap 占位）。
 
 ---
 
@@ -690,15 +711,23 @@ Expected: 三服务均 healthy/running；`curl -s localhost:8080/api/health` 返
 
 - [ ] **Step 2: 验证 SSE 不被 nginx 缓冲**（**Review Focus 5**）：经 `localhost:8080` 提问，用浏览器网络面板确认事件到达是连续增量的，不是一次性。若不连续，回到 Task 11 Step 4 修 nginx 配置。
 
-- [ ] **Step 3: 同步 dev 并开最终 PR**
+- [ ] **Step 3: 复核远程 main 保护仍生效**（用 API 读，不实际推 main）
+
+```bash
+gh api repos/Lcsong-hash/text1-claude-code/rulesets/30280037 \
+  --jq '{name,enforcement,conditions:.conditions.ref_name.include,rules:[.rules[].type]}'
+```
+预期：`conditions` 含 `refs/heads/main`，`rules` 含 `deletion`/`non_fast_forward`/`pull_request`。
+
+- [ ] **Step 4: 同步 dev 并开最终 PR**
 
 ```bash
 git checkout dev && git pull origin dev
 gh pr create --base main --head dev --title "release: DeepSeek 聊天页面 v1" --body "<验收清单 + 截图链接 + 评分项对照表>"
 ```
-用户确认后 `gh pr merge --merge --delete-branch=false`（保留 dev）。
+用户确认后 `gh pr merge <n> --merge --delete-branch=false`（保留 dev）。
 
-- [ ] **Step 4: 交付物核对**：README（启动步骤、评分项对照、架构图）、`docs/gitflow.md`、设计文档、本计划、7 个 PR 链接。
+- [ ] **Step 5: 交付物核对**：README（启动步骤、评分项对照、架构图）、`docs/gitflow.md`、设计文档、本计划、7 个 PR 链接。
 
 ---
 

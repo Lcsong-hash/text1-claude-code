@@ -23,15 +23,18 @@
 git branch --show-current   # 应为 feature/xxx
 ```
 
-## 唯一的 bootstrap 例外
+## bootstrap 例外（仅限仓库初始化）
 
-仓库创建时 `main` 尚无任何提交，无法从 `dev` 起步。因此首次用 **GitHub Contents API** 在远程 `main` 上建一个 README：
+仓库创建时 `main` 尚无任何提交，无法从 `dev` 起步。因此初始化阶段有两处例外：
+
+1. 用 **GitHub Contents API** 在远程 `main` 上建一个 README（不经过本地 git）。
+2. 骨架文件直接 push 到 `dev`（尚无 feature 分支可用的阶段）。
+
+从 **`feature/auth` 开始，一律走 feature 分支 + PR**，`dev` 不再接受直推。
 
 ```bash
-gh api -X PUT /repos/Lcsong-hash/text1-claude-code/contents/README.md --input payload.json
+gh api -X PUT repos/Lcsong-hash/text1-claude-code/contents/README.md --input payload.json
 ```
-
-这次提交**不经过本地 git、不经过工厂 push**，是本项目唯一一次"main 上有非 PR 提交"。此后再无例外。
 
 ## 本地 hook 启用
 
