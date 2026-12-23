@@ -16,6 +16,17 @@ class StreamState:
     server_tool_calls: list[dict] = field(default_factory=list)
     finish_reason: str | None = None
     usage: dict | None = None
+    # 流迭代结束时仍未见 finish_reason，说明上游在收尾前断开（截断）
+    truncated: bool = False
+
+    def mark_stream_end(self) -> None:
+        """上游迭代正常结束后调用：未收到 finish_reason 即标记为截断。
+
+        归一化层不擅自补 `done` 事件；Task 5 在迭代结束后检查 `truncated`，
+        据此走 `error`/`aborted` 分支并落库已收到的部分内容。
+        """
+        if self.finish_reason is None:
+            self.truncated = True
 
 
 def _first_choice(chunk: dict) -> dict:
@@ -39,6 +50,20 @@ def _add_sources(state: StreamState, items: list) -> None:
         seen.add(url)
 
 
+def _page_item(call: dict) -> dict | None:
+    """把 read_link 调用的 `page` 转成来源卡片条目（spec §6 允许 published_at）。"""
+    page = call.get("page")
+    if not isinstance(page, dict):
+        return None
+    url = page.get("url")
+    if not url:
+        return None
+    item = {"url": url, "title": page.get("title") or url}
+    if page.get("published_at"):
+        item["published_at"] = page["published_at"]
+    return item
+
+
 def _collect_citations(state: StreamState, delta: dict) -> None:
     """收集 delta 中的 server_tool_calls 与 annotations 原始数据。"""
     calls = delta.get("server_tool_calls")
@@ -48,8 +73,14 @@ def _collect_citations(state: StreamState, delta: dict) -> None:
             if not isinstance(step, dict):
                 continue
             for call in step.get("calls") or []:
-                if isinstance(call, dict) and call.get("sources"):
+                if not isinstance(call, dict):
+                    continue
+                if call.get("sources"):
                     _add_sources(state, call["sources"])
+                elif call.get("page"):
+                    page_item = _page_item(call)
+                    if page_item is not None:
+                        _add_sources(state, [page_item])
 
     annotations = delta.get("annotations")
     if isinstance(annotations, list):
@@ -82,8 +113,9 @@ def _search_event(event: dict) -> Event | None:
         action = call.get("action") or {}
         if action.get("queries"):
             payload["queries"] = action["queries"]
-        if action.get("url"):
-            payload["url"] = action["url"]
+        elif action.get("url"):
+            # 契约（spec §6）只允许 {status, queries?, error?}：读链接开始时用空查询词表达
+            payload["queries"] = []
         return ("search", payload)
 
     if event_type == "call_completed":
@@ -130,11 +162,15 @@ def normalize_chunk(chunk: dict, state: StreamState) -> list[Event]:
         search_event = _search_event(server_tool_event)
         if search_event is not None:
             events.append(search_event)
-        # 搜索完成时立即收集来源，末帧的 server_tool_calls 再按 url 去重合并
+        # 搜索/读链接完成时立即收集来源：搜索结果进 sources，读链接结果进 page
+        # 末帧的 server_tool_calls 会重复同样的内容，按 url 去重合并
         if server_tool_event.get("type") == "call_completed":
             call = server_tool_event.get("call") or {}
             if isinstance(call.get("sources"), list):
                 _add_sources(state, call["sources"])
+            page_item = _page_item(call)
+            if page_item is not None:
+                _add_sources(state, [page_item])
 
     usage = chunk.get("usage")
     if isinstance(usage, dict):
@@ -147,6 +183,8 @@ def normalize_chunk(chunk: dict, state: StreamState) -> list[Event]:
             _add_sources(state, _annotation_items(state))
         if state.sources:
             events.append(("sources", {"items": state.sources}))
+        # 归一化层没有时钟与库上下文：done 只给出上游事实。
+        # Task 5 必须在此 payload 上合并 elapsed_ms（自行计时）与 title（可覆盖此处 None）。
         events.append(
             ("done", {"finish_reason": finish_reason, "usage": state.usage, "title": None})
         )
